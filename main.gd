@@ -1,11 +1,13 @@
 extends Node2D
 
 const Art := preload("res://art.gd")
+const Garage := preload("res://garage.gd")
 const LANES := 4
 const MARGIN := 60.0
-const SAVE := "user://save.cfg"
-const COLORS := [Color("d7263d"), Color("f4f1de"), Color("2e86ab"), Color("6a4c93"), Color("f77f00")]
+const COLORS := [Color("f4f1de"), Color("2e86ab"), Color("f77f00"), Color("6c757d"), Color("bc4749")]
 
+var garage := Garage.new()
+var in_menu := true
 var screen := Vector2(720, 1280)
 var player_x := 360.0
 var target_x := 360.0
@@ -16,7 +18,6 @@ var speed := 600.0
 var distance := 0.0
 var bonus := 0
 var coin_count := 0
-var best := 0
 var gap := 0.0
 var flash := 0.0
 var shake := 0.0
@@ -27,9 +28,7 @@ var over_time := 0.0
 
 func _ready() -> void:
 	randomize()
-	var cfg := ConfigFile.new()
-	if cfg.load(SAVE) == OK:
-		best = cfg.get_value("game", "best", 0)
+	garage.load_data()
 	reset()
 
 func reset() -> void:
@@ -39,7 +38,7 @@ func reset() -> void:
 	cars.clear()
 	coins.clear()
 	parts.clear()
-	speed = 600.0
+	speed = garage.start_speed()
 	distance = 0.0
 	bonus = 0
 	coin_count = 0
@@ -47,6 +46,7 @@ func reset() -> void:
 	flash = 0.0
 	shake = 0.0
 	over = false
+	over_time = 0.0
 
 func lane_width() -> float:
 	return (screen.x - MARGIN * 2) / LANES
@@ -55,21 +55,39 @@ func lane_x(i: int) -> float:
 	return MARGIN + lane_width() * (i + 0.5)
 
 func score() -> int:
-	return int(distance / 100) + bonus + coin_count * 20
+	return int((distance / 100 + bonus + coin_count * 20) * garage.multiplier())
 
 func player_pos() -> Vector2:
 	return Vector2(player_x, screen.y - 260)
 
+func again_rect() -> Rect2:
+	return Rect2(screen.x / 2 - 200, screen.y * 0.62, 400, 100)
+
+func menu_rect() -> Rect2:
+	return Rect2(screen.x / 2 - 200, screen.y * 0.62 + 130, 400, 100)
+
 func _input(event: InputEvent) -> void:
-	if event is InputEventScreenDrag and not over:
+	if event is InputEventScreenTouch and event.pressed:
+		if in_menu:
+			if garage.tap(event.position):
+				in_menu = false
+				reset()
+		elif over and over_time > 0.7:
+			if again_rect().has_point(event.position):
+				reset()
+			elif menu_rect().has_point(event.position):
+				reset()
+				in_menu = true
+				garage.page = "menu"
+	elif event is InputEventScreenDrag and not in_menu and not over:
 		target_x = clampf(target_x + event.relative.x * 1.4, MARGIN + 45, screen.x - MARGIN - 45)
-	elif event is InputEventScreenTouch and event.pressed and over and over_time > 0.7:
-		reset()
 
 func _process(delta: float) -> void:
 	screen = get_viewport_rect().size
 	time += delta
-	if over:
+	if in_menu:
+		distance += 150 * delta
+	elif over:
 		over_time += delta
 	else:
 		update_game(delta)
@@ -90,7 +108,7 @@ func update_game(delta: float) -> void:
 	distance += speed * delta
 	flash = maxf(flash - delta, 0.0)
 	var old_x := player_x
-	player_x = lerpf(player_x, target_x, minf(delta * 14.0, 1.0))
+	player_x = lerpf(player_x, target_x, minf(delta * garage.handling(), 1.0))
 
 	smoke_t -= delta
 	if smoke_t <= 0:
@@ -148,11 +166,7 @@ func crash() -> void:
 		var color: Color = [Color("ffba08"), Color("f25c05"), Color(0.3, 0.3, 0.3)].pick_random()
 		puff(p, dir * randf_range(60, 420), color, randf_range(6, 20), randf_range(0.4, 1.2))
 	Input.vibrate_handheld(300)
-	if score() > best:
-		best = score()
-		var cfg := ConfigFile.new()
-		cfg.set_value("game", "best", best)
-		cfg.save(SAVE)
+	garage.finish_run(score(), coin_count)
 
 func text(t: String, y: float, font_size: int, color := Color.WHITE) -> void:
 	var font := ThemeDB.fallback_font
@@ -162,6 +176,9 @@ func text(t: String, y: float, font_size: int, color := Color.WHITE) -> void:
 func _draw() -> void:
 	Art.road(self, screen, MARGIN, LANES, distance)
 	Art.scenery(self, screen, distance)
+	if in_menu:
+		garage.draw_page(self, screen)
+		return
 	if speed > 850 and not over:
 		for i in 12:
 			var x := MARGIN + fposmod(i * 137.0, screen.x - MARGIN * 2)
@@ -171,7 +188,7 @@ func _draw() -> void:
 		Art.coin(self, p, time)
 	for c in cars:
 		Art.car(self, c.pos, c.color, c.kind)
-	Art.car(self, player_pos(), Color("1fab89"), 0, true)
+	Art.car(self, player_pos(), garage.color(), 0, true)
 	for q in parts:
 		var col: Color = q.color
 		col.a *= q.life / q.full
@@ -179,12 +196,15 @@ func _draw() -> void:
 
 	Art.rounded(self, Rect2(90, 40, screen.x - 180, 160), Color(0, 0, 0, 0.5), 30)
 	text("امتیاز: %d" % score(), 100, 48)
-	text("سکه: %d    رکورد: %d" % [coin_count, best], 145, 28)
+	text("سکه: %d    رکورد: %d" % [coin_count, garage.best], 145, 28)
 	text("سرعت: %d" % int(speed * 0.16), 183, 26, Color("7bdff2"))
 	if flash > 0:
 		text("لایی! +۵۰", 290, 60, Color("ffd23f"))
 	if over and over_time > 0.5:
-		draw_rect(Rect2(Vector2.ZERO, screen), Color(0, 0, 0, 0.6))
-		text("تصادف کردی!", screen.y * 0.4, 72, Color("ff6b6b"))
-		text("امتیاز: %d" % score(), screen.y * 0.5, 48)
-		text("برای شروع دوباره لمس کن", screen.y * 0.6, 36)
+		draw_rect(Rect2(Vector2.ZERO, screen), Color(0, 0, 0, 0.7))
+		text("تصادف کردی!", screen.y * 0.32, 72, Color("ff6b6b"))
+		text("امتیاز: %d" % score(), screen.y * 0.42, 48)
+		text("سکه‌ی این دور: %d" % coin_count, screen.y * 0.50, 36, Color("ffd23f"))
+		garage.buttons.clear()
+		garage.button(self, "again", "دوباره", again_rect(), Color("e63946"))
+		garage.button(self, "menu", "منو و گاراژ", menu_rect(), Color("2e86ab"))
